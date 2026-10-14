@@ -1,0 +1,14 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.env
+data/chroma/**
+!data/chroma/.gitkeep
+data/pdfs/**
+!data/pdfs/.gitkeep
+*.egg-info/
+.idea/
+.vscode/

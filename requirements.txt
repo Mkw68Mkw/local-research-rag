@@ -1,0 +1,7 @@
+fastapi>=0.115.6,<1
+uvicorn>=0.34.0,<1
+pymupdf>=1.25.0,<2
+chromadb>=1.0.15,<2
+httpx>=0.28.0,<1
+python-dotenv>=1.0.1,<2
+pytest>=8.3.0,<9
