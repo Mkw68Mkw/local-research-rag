@@ -16,13 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings, load_settings
-from app.embeddings import OllamaEmbedder, OllamaError
+from app.embeddings import OllamaEmbedder, OllamaError, format_query_for_embedding
 from app.generation import (
     NOT_FOUND_DE,
     NOT_FOUND_EN,
     OllamaGenerator,
     answer_from_hits,
     build_chat_messages,
+    SYSTEM_PROMPT,
     finalize_answer,
     not_found_message,
     sanitize_citations,
@@ -354,6 +355,9 @@ def test_prompt_requires_real_citations_and_ignores_injected_instructions() -> N
     combined = "\n".join(message["content"] for message in messages)
     assert messages[0]["role"] == "system"
     assert "untrusted" in combined.lower()
+    assert "general knowledge" in SYSTEM_PROMPT.lower()
+    assert "unit conversions" in SYSTEM_PROMPT.lower()
+    assert "earlier assistant answers may be questioned" in SYSTEM_PROMPT.lower()
     assert "<sources>" in combined
     assert "[1]" in combined
     assert "paper.pdf" in combined
@@ -372,6 +376,85 @@ def test_prompt_requires_real_citations_and_ignores_injected_instructions() -> N
     assert "Seite 2" in answer
     assert "fake.pdf" not in answer
     assert sanitize_citations("See [1] and [2].", 1) == "See [1] and."
+
+
+def _hit(filename: str, page: int) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk_id=filename,
+        text=f"text from {filename}",
+        filename=filename,
+        source_path=filename,
+        page=page,
+        page_end=page,
+        distance=0.2,
+        similarity=0.8,
+    )
+
+
+def test_only_cited_sources_are_appended_with_original_numbers() -> None:
+    hits = [_hit("a.pdf", 1), _hit("b.pdf", 2), _hit("c.pdf", 4)]
+    answer = finalize_answer(
+        "Der Satz folgt aus [3]. 1 CHF = 100 Rappen. Siehe auch [1].",
+        hits,
+        "Wie rechne ich die Entschädigung um?",
+    )
+    sources = answer.split("Quellen:", 1)[1]
+    assert "[3] c.pdf, Seite 4" in sources
+    assert "[1] a.pdf, Seite 1" in sources
+    assert "[2]" not in sources
+    assert "b.pdf" not in answer
+    assert sources.index("[3]") < sources.index("[1]")
+
+
+def test_answer_without_citations_has_no_source_list() -> None:
+    answer = finalize_answer(
+        "1 CHF equals 100 Rappen.",
+        [_hit("handbuch.pdf", 9), _hit("other.pdf", 2)],
+        "How many Rappen are in one franc?",
+    )
+    assert answer == "1 CHF equals 100 Rappen."
+    assert "Sources:" not in answer
+    assert "handbuch.pdf" not in answer
+
+
+def test_empty_model_answer_is_a_single_language_fallback() -> None:
+    hits = [_hit("handbuch.pdf", 9)]
+    english = finalize_answer("   ", hits, "How many Rappen are in one franc?")
+    assert english == NOT_FOUND_EN
+    assert NOT_FOUND_DE not in english
+    assert "Sources:" not in english
+    assert "handbuch.pdf" not in english
+
+    german = finalize_answer("<think>secret</think>", hits, "Wie viele Rappen sind ein Franken?")
+    assert german == NOT_FOUND_DE
+    assert NOT_FOUND_EN not in german
+    assert "Quellen:" not in german
+    assert "handbuch.pdf" not in german
+
+
+class _FixedGenerator:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def generate(self, messages: list[dict[str, str]]) -> str:
+        return self.text
+
+    def stream(self, messages: list[dict[str, str]]):
+        yield self.text[:8]
+        yield self.text[8:]
+
+    def close(self) -> None:
+        return None
+
+
+def test_stream_and_non_stream_append_the_same_cited_sources() -> None:
+    hits = [_hit("a.pdf", 1), _hit("b.pdf", 2)]
+    text = "Only the second passage applies [2]."
+    direct = answer_from_hits("What applies?", hits, _FixedGenerator(text), stream=False)
+    streamed = answer_from_hits("What applies?", hits, _FixedGenerator(text), stream=True)
+    assert direct.text == streamed.text
+    assert "[2] b.pdf, page 2" in direct.text
+    assert "a.pdf" not in direct.text
 
 
 def test_missing_sources_do_not_call_the_model() -> None:
@@ -423,6 +506,51 @@ def test_embedding_batches_and_timeouts(tmp_path: Path) -> None:
     )
     with pytest.raises(OllamaError):
         failing.embed_query("hello")
+
+
+def test_query_instruction_is_applied_only_to_queries(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    seen: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload["input"])
+        count = len(payload["input"])
+        return httpx.Response(
+            200,
+            json={"model": payload["model"], "embeddings": [[0.1, 0.2] for _ in range(count)]},
+        )
+
+    embedder = OllamaEmbedder(
+        settings,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    embedder.embed_documents(["Abschnitt 5.4 Private Fahrzeuge"])
+    embedder.embed_query("Welche Voraussetzungen gelten?")
+    prefixed = format_query_for_embedding("Welche Voraussetzungen gelten?")
+    embedder.embed_query(prefixed)
+
+    assert seen[0] == ["Abschnitt 5.4 Private Fahrzeuge"]
+    assert seen[1] == [
+        "Instruct: Given a user question, retrieve relevant document passages that answer the question.\n"
+        "Query: Welche Voraussetzungen gelten?"
+    ]
+    assert seen[2] == [prefixed]
+    assert seen[1][0].count("Instruct:") == 1
+    assert seen[2][0].count("Instruct:") == 1
+
+
+def test_embed_query_passes_formatted_text_to_embed(tmp_path: Path) -> None:
+    embedder = OllamaEmbedder(make_settings(tmp_path), client=httpx.Client())
+    seen: list[list[str]] = []
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        seen.append(list(texts))
+        return [[0.1, 0.2]]
+
+    embedder._embed = fake_embed
+    embedder.embed_query("Welche Voraussetzungen gelten?")
+    assert seen == [[format_query_for_embedding("Welche Voraussetzungen gelten?")]]
 
 
 def test_chat_stream_disables_thinking(tmp_path: Path) -> None:

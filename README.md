@@ -6,17 +6,19 @@ Inference stays on this machine. No cloud model API is required.
 
 ## Layout
 
-| Path | Role |
-| --- | --- |
-| `app/ingestion.py` | PDF extraction, chunking, and index updates |
-| `app/embeddings.py` | Batched calls to Ollama `/api/embed` |
-| `app/vectorstore.py` | Persistent Chroma collection |
-| `app/retrieval.py` | Query embedding and top-k search |
-| `app/generation.py` | Grounded answers and citation checks |
-| `app/main.py` | FastAPI and OpenAI-compatible routes |
-| `scripts/ingest.py` | Index `data/pdfs/` |
-| `data/pdfs/` | Source PDFs |
-| `data/chroma/` | Local vector database |
+
+| Path                 | Role                                        |
+| -------------------- | ------------------------------------------- |
+| `app/ingestion.py`   | PDF extraction, chunking, and index updates |
+| `app/embeddings.py`  | Batched calls to Ollama `/api/embed`        |
+| `app/vectorstore.py` | Persistent Chroma collection                |
+| `app/retrieval.py`   | Query embedding and top-k search            |
+| `app/generation.py`  | Grounded answers and citation checks        |
+| `app/main.py`        | FastAPI and OpenAI-compatible routes        |
+| `scripts/ingest.py`  | Index `data/pdfs/`                          |
+| `data/pdfs/`         | Source PDFs                                 |
+| `data/chroma/`       | Local vector database                       |
+
 
 Chunking uses a small Unicode word-and-punctuation tokenizer. Counts are approximate, not Qwen BPE tokens, and they work for German and English without downloading a tokenizer. A chunk can cover more than one page; `page` and `page_end` keep that span.
 
@@ -43,6 +45,8 @@ If activation is blocked:
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 ```
+
+
 
 ## Ollama models
 
@@ -80,6 +84,8 @@ Changing `EMBEDDING_MODEL`, `CHUNK_SIZE_TOKENS`, or `CHUNK_OVERLAP_TOKENS` makes
 Remove-Item -Recurse -Force data\chroma
 python scripts\ingest.py
 ```
+
+
 
 ## Start the API
 
@@ -145,9 +151,11 @@ Use the key from `.env` (`local-dev-key` unless you change `API_KEY`). The model
 
 1. Start this API with the command above.
 2. In Open WebUI, open **Admin Settings → Connections → OpenAI**.
-3. Set the API URL to `http://localhost:8000/v1`.
+3. Set the API URL to uvicorn app.main:app --host 0.0.0.0 --port 8000.
 4. Set the API key to `local-dev-key`.
 5. Save, then start a chat with the model `zhaw-rag`.
+
+
 
 ### Open WebUI in Docker
 
@@ -179,11 +187,11 @@ The tests build small PDFs, use a temporary Chroma directory, and mock Ollama. T
 
 ## Troubleshooting
 
-**PowerShell `curl` does not behave like curl.** `curl` is an alias of `Invoke-WebRequest`. Use `Invoke-RestMethod`, or call `curl.exe`.
+**PowerShell** `curl` **does not behave like curl.** `curl` is an alias of `Invoke-WebRequest`. Use `Invoke-RestMethod`, or call `curl.exe`.
 
 **The API key is rejected.** The default key is `local-dev-key`. Send `Authorization: Bearer local-dev-key`. Set `API_KEY` in `.env` to another value, or leave it empty to disable the check. Restart Uvicorn after changing `.env`.
 
-**`/health` shows `ollama_reachable: false`.** Start the Ollama app and open `http://localhost:11434/api/tags` in a browser, or run:
+`/health` **shows** `ollama_reachable: false`**.** Start the Ollama app and open `http://localhost:11434/api/tags` in a browser, or run:
 
 ```powershell
 Invoke-RestMethod http://localhost:11434/api/tags

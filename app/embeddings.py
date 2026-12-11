@@ -153,6 +153,20 @@ def iter_ollama_ndjson(
     ) from last_error
 
 
+QUERY_EMBED_PREFIX = (
+    "Instruct: Given a user question, retrieve relevant document passages that answer the question.\n"
+    "Query: "
+)
+
+
+def format_query_for_embedding(query: str) -> str:
+    """Prefix a search query once. Document text must not pass through this function."""
+    text = query.strip()
+    if text.startswith(QUERY_EMBED_PREFIX):
+        return text
+    return f"{QUERY_EMBED_PREFIX}{text}"
+
+
 class OllamaEmbedder:
     """Batched client for Ollama's `/api/embed` endpoint."""
 
@@ -169,7 +183,7 @@ class OllamaEmbedder:
         return self._embed(texts)
 
     def embed_query(self, text: str) -> list[float]:
-        vectors = self._embed([text])
+        vectors = self._embed([format_query_for_embedding(text)])
         return vectors[0]
 
     def close(self) -> None:
