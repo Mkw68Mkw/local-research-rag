@@ -1,0 +1,20 @@
+# Local environments
+.venv/
+venv/
+
+# Secrets
+.env
+
+# PDFs and vector database
+data/pdfs/
+data/chroma/
+
+# Caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+
+# Not needed to build the image
+.git/

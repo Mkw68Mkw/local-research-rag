@@ -1,0 +1,64 @@
+# CPU stack. The RAG image serves the API and one-off ingestion.
+# Stop rag before ingesting so it is the only process writing the Chroma volume:
+#   docker compose stop rag
+#   docker compose run --rm rag python scripts/ingest.py
+#   docker compose start rag
+
+services:
+  rag:
+    build: .
+    env_file:
+      - .env
+    environment:
+      # .env points at localhost. Inside this network Ollama is the compose service.
+      OLLAMA_BASE_URL: http://ollama:11434
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - ./data/pdfs:/app/data/pdfs:ro
+      - rag_chroma:/app/data/chroma
+    depends_on:
+      ollama:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')",
+        ]
+      interval: 300s
+      timeout: 5s
+      retries: 2
+      start_period: 20s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.40.22
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "2"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.14.0
+    environment:
+      ENABLE_OLLAMA_API: "false"
+      ENABLE_OPENAI_API: "true"
+      OPENAI_API_BASE_URL: http://rag:8000/v1
+      OPENAI_API_KEY: ${API_KEY}
+    ports:
+      - "127.0.0.1:3001:8080"
+    volumes:
+      - open_webui_data:/app/backend/data
+    depends_on:
+      rag:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  rag_chroma:
+  ollama_data:
+  open_webui_data:
