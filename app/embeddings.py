@@ -206,6 +206,8 @@ class OllamaEmbedder:
             "input": texts,
             "truncate": True,
         }
+        if self._settings.embedding_num_gpu is not None:
+            payload["options"] = {"num_gpu": self._settings.embedding_num_gpu}
         data = post_ollama_json(
             self._client,
             f"{self._settings.ollama_url}/api/embed",

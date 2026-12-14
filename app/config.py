@@ -49,6 +49,7 @@ class Settings:
     history_messages: int
     host: str
     port: int
+    embedding_num_gpu: int | None = None
     generation_provider: str = "ollama"
     openai_model: str = ""
     openai_api_key: str = ""
@@ -97,6 +98,7 @@ def load_settings() -> Settings:
         chat_model=os.getenv("CHAT_MODEL", "qwen3:8b").strip(),
         embedding_model=os.getenv("EMBEDDING_MODEL", "qwen3-embedding:0.6b").strip(),
         embed_batch_size=batch_size,
+        embedding_num_gpu=_env_optional_int("EMBEDDING_NUM_GPU"),
         ollama_timeout_seconds=_env_float("OLLAMA_TIMEOUT_SECONDS", 180),
         ollama_max_retries=_env_int("OLLAMA_MAX_RETRIES", 3),
         ollama_retry_backoff_seconds=_env_float("OLLAMA_RETRY_BACKOFF_SECONDS", 0.5),
@@ -140,6 +142,19 @@ def _env_str(name: str, default: str) -> str:
     if raw is None:
         return default
     return raw.strip()
+
+
+def _env_optional_int(name: str) -> int | None:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < 0:
+        raise ValueError(f"{name} must be >= 0")
+    return value
 
 
 def _env_int(name: str, default: int) -> int:

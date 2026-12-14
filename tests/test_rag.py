@@ -511,6 +511,32 @@ def test_embedding_batches_and_timeouts(tmp_path: Path) -> None:
         failing.embed_query("hello")
 
 
+def test_embedding_num_gpu_is_sent_only_when_configured(tmp_path: Path) -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload)
+        count = len(payload["input"])
+        return httpx.Response(
+            200,
+            json={"model": payload["model"], "embeddings": [[0.1, 0.2] for _ in range(count)]},
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    automatic = OllamaEmbedder(make_settings(tmp_path), client=client)
+    automatic.embed_documents(["passage"])
+    automatic.embed_query("question")
+    assert "options" not in seen[0]
+    assert "options" not in seen[1]
+
+    pinned = OllamaEmbedder(make_settings(tmp_path, embedding_num_gpu=0), client=client)
+    pinned.embed_documents(["passage"])
+    pinned.embed_query("question")
+    assert seen[2]["options"] == {"num_gpu": 0}
+    assert seen[3]["options"] == {"num_gpu": 0}
+
+
 def test_query_instruction_is_applied_only_to_queries(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
     seen: list[list[str]] = []
