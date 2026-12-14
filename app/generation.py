@@ -10,7 +10,7 @@ from typing import Iterator, Protocol
 import httpx
 
 from app.config import Settings
-from app.embeddings import iter_ollama_ndjson, post_ollama_json
+from app.embeddings import OllamaError, iter_ollama_ndjson, post_ollama_json
 from app.retrieval import RetrievedChunk
 
 logger = logging.getLogger(__name__)
@@ -252,6 +252,68 @@ class OllamaGenerator:
                 "num_ctx": self._settings.num_ctx,
             },
         }
+
+
+class OpenAIGenerator:
+    """One non-streaming OpenAI chat request.
+
+    `TEMPERATURE`, `OLLAMA_MAX_RETRIES`, and `OLLAMA_RETRY_BACKOFF_SECONDS` apply
+    only to Ollama. The read timeout still uses `OLLAMA_TIMEOUT_SECONDS`.
+    """
+
+    def __init__(self, settings: Settings, client: httpx.Client | None = None) -> None:
+        self._settings = settings
+        self._owns_client = client is None
+        timeout = httpx.Timeout(
+            connect=10.0,
+            read=settings.ollama_timeout_seconds,
+            write=60.0,
+            pool=10.0,
+        )
+        self._client = client or httpx.Client(timeout=timeout)
+
+    def generate(self, messages: list[dict[str, str]]) -> str:
+        try:
+            response = self._client.post(
+                f"{self._settings.openai_url}/chat/completions",
+                headers={"Authorization": f"Bearer {self._settings.openai_api_key}"},
+                json={
+                    "model": self._settings.openai_model,
+                    "messages": messages,
+                    "stream": False,
+                },
+            )
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise OllamaError("OpenAI chat failed: the request timed out or could not connect") from exc
+        if response.status_code >= 400:
+            raise OllamaError(f"OpenAI chat failed ({response.status_code})")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise OllamaError("OpenAI chat returned invalid JSON") from exc
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise OllamaError("OpenAI chat returned no choices")
+        message = choices[0].get("message") or {}
+        if not isinstance(message, dict):
+            raise OllamaError("OpenAI chat returned no choices")
+        return str(message.get("content") or "")
+
+    def stream(self, messages: list[dict[str, str]]) -> Iterator[str]:
+        text = self.generate(messages)
+        if text:
+            yield text
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+
+def build_generator(settings: Settings) -> Generator:
+    """Select the chat provider. Ollama remains the default."""
+    if settings.generation_provider == "openai":
+        return OpenAIGenerator(settings)
+    return OllamaGenerator(settings)
 
 
 def _page_label(hit: RetrievedChunk, *, german: bool) -> str:

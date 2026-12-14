@@ -6,6 +6,7 @@ Ollama is mocked. These tests do not require a running model server.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import shutil
 from pathlib import Path
@@ -21,8 +22,10 @@ from app.generation import (
     NOT_FOUND_DE,
     NOT_FOUND_EN,
     OllamaGenerator,
+    OpenAIGenerator,
     answer_from_hits,
     build_chat_messages,
+    build_generator,
     SYSTEM_PROMPT,
     finalize_answer,
     not_found_message,
@@ -769,6 +772,137 @@ def test_load_settings_validates_chunk_overlap(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("CHUNK_OVERLAP_TOKENS", "800")
     with pytest.raises(ValueError):
         load_settings()
+
+
+def _openai_settings(tmp_path: Path, **overrides) -> Settings:
+    values = dict(
+        generation_provider="openai",
+        openai_model="gpt-test",
+        openai_api_key="test-openai-key",
+        openai_base_url="https://example.test/v1",
+    )
+    values.update(overrides)
+    return make_settings(tmp_path, **values)
+
+
+def _assert_openai_request(request: httpx.Request) -> dict:
+    assert str(request.url) == "https://example.test/v1/chat/completions"
+    assert request.headers["authorization"] == "Bearer test-openai-key"
+    payload = json.loads(request.content)
+    assert "test-openai-key" not in request.content.decode("utf-8")
+    assert payload["model"] == "gpt-test"
+    assert payload["stream"] is False
+    assert "temperature" not in payload
+    assert "think" not in payload
+    assert "num_ctx" not in payload
+    assert "options" not in payload
+    return payload
+
+
+def test_openai_non_stream_returns_the_message(tmp_path: Path) -> None:
+    settings = _openai_settings(tmp_path)
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(_assert_openai_request(request))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Hello [1]"}}]},
+        )
+
+    generator = OpenAIGenerator(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert generator.generate([{"role": "user", "content": "Hi"}]) == "Hello [1]"
+    assert seen[0]["messages"] == [{"role": "user", "content": "Hi"}]
+    generator.close()
+
+
+def test_openai_stream_yields_the_generated_message(tmp_path: Path) -> None:
+    settings = _openai_settings(tmp_path)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        _assert_openai_request(request)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "Hello [1]"}}]},
+        )
+
+    generator = OpenAIGenerator(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert "".join(generator.stream([{"role": "user", "content": "Hi"}])) == "Hello [1]"
+    assert calls == 1
+    generator.close()
+
+
+def test_openai_error_does_not_retry_or_reveal_the_response_body(tmp_path: Path) -> None:
+    settings = _openai_settings(tmp_path, ollama_max_retries=3)
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        _assert_openai_request(request)
+        return httpx.Response(401, json={"error": {"message": "rejected test-openai-key"}})
+
+    generator = OpenAIGenerator(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(OllamaError, match="OpenAI chat failed \\(401\\)$") as caught:
+        generator.generate([{"role": "user", "content": "Hi"}])
+    assert calls == 1
+    assert "test-openai-key" not in str(caught.value)
+    assert "rejected" not in str(caught.value)
+    generator.close()
+
+
+def test_build_generator_keeps_ollama_as_the_default(tmp_path: Path) -> None:
+    ollama = build_generator(make_settings(tmp_path))
+    openai = build_generator(_openai_settings(tmp_path))
+    try:
+        assert isinstance(ollama, OllamaGenerator)
+        assert isinstance(openai, OpenAIGenerator)
+    finally:
+        ollama.close()
+        openai.close()
+
+
+def test_load_settings_validates_the_generation_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GENERATION_PROVIDER", "")
+    assert load_settings().generation_provider == "ollama"
+
+    monkeypatch.setenv("GENERATION_PROVIDER", "cloud")
+    with pytest.raises(ValueError, match="GENERATION_PROVIDER"):
+        load_settings()
+
+    monkeypatch.setenv("GENERATION_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_MODEL", "")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    with pytest.raises(ValueError, match="OPENAI_MODEL"):
+        load_settings()
+
+    monkeypatch.setenv("OPENAI_MODEL", "gpt-test")
+    monkeypatch.setenv("OPENAI_API_KEY", "")
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        load_settings()
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-openai-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://example.test/v1")
+    settings = load_settings()
+    assert settings.generation_provider == "openai"
+    assert settings.openai_model == "gpt-test"
+    assert settings.openai_api_key == "test-openai-key"
+    assert settings.openai_base_url == "https://example.test/v1"
+
+
+def test_startup_log_names_the_provider_without_the_api_key(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    settings = _openai_settings(tmp_path, log_level="INFO")
+    store = VectorStore.open(settings)
+    app = create_app(settings, embedder=HashEmbedder(), store=store)
+    with caplog.at_level(logging.INFO, logger="app.main"):
+        with TestClient(app):
+            pass
+    assert "provider=openai" in caplog.text
+    assert "model=gpt-test" in caplog.text
+    assert "test-openai-key" not in caplog.text
 
 
 def test_ollama_reachable_reports_transport_failures(monkeypatch: pytest.MonkeyPatch) -> None:

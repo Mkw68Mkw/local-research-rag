@@ -49,10 +49,18 @@ class Settings:
     history_messages: int
     host: str
     port: int
+    generation_provider: str = "ollama"
+    openai_model: str = ""
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
 
     @property
     def ollama_url(self) -> str:
         return self.ollama_base_url.rstrip("/")
+
+    @property
+    def openai_url(self) -> str:
+        return self.openai_base_url.rstrip("/")
 
 
 def load_settings() -> Settings:
@@ -72,6 +80,16 @@ def load_settings() -> Settings:
     batch_size = _env_int("EMBED_BATCH_SIZE", 16)
     if batch_size < 1:
         raise ValueError("EMBED_BATCH_SIZE must be at least 1")
+
+    generation_provider = _generation_provider()
+    openai_model = _env_str("OPENAI_MODEL", "")
+    openai_api_key = _env_str("OPENAI_API_KEY", "")
+    openai_base_url = _env_str("OPENAI_BASE_URL", "https://api.openai.com/v1") or "https://api.openai.com/v1"
+    if generation_provider == "openai":
+        if not openai_model:
+            raise ValueError("OPENAI_MODEL is required when GENERATION_PROVIDER=openai")
+        if not openai_api_key:
+            raise ValueError("OPENAI_API_KEY is required when GENERATION_PROVIDER=openai")
 
     return Settings(
         project_root=PROJECT_ROOT,
@@ -96,6 +114,10 @@ def load_settings() -> Settings:
         history_messages=_env_int("HISTORY_MESSAGES", 6),
         host=os.getenv("HOST", "0.0.0.0").strip() or "0.0.0.0",
         port=_env_int("PORT", 8000),
+        generation_provider=generation_provider,
+        openai_model=openai_model,
+        openai_api_key=openai_api_key,
+        openai_base_url=openai_base_url,
     )
 
 
@@ -104,6 +126,20 @@ def _resolve_path(value: str) -> Path:
     if not path.is_absolute():
         path = PROJECT_ROOT / path
     return path
+
+
+def _generation_provider() -> str:
+    provider = _env_str("GENERATION_PROVIDER", "ollama").lower() or "ollama"
+    if provider not in {"ollama", "openai"}:
+        raise ValueError("GENERATION_PROVIDER must be 'ollama' or 'openai'")
+    return provider
+
+
+def _env_str(name: str, default: str) -> str:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip()
 
 
 def _env_int(name: str, default: int) -> int:

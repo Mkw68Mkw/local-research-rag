@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, configure_logging, load_settings
 from app.embeddings import Embedder, OllamaEmbedder, OllamaError
-from app.generation import OllamaGenerator, RagAnswer, answer_from_hits
+from app.generation import Generator, RagAnswer, answer_from_hits, build_generator
 from app.ingestion import count_tokens
 from app.retrieval import retrieval_query_from_user_turns, retrieve
 from app.vectorstore import IncompatibleCollectionError, VectorStore
@@ -86,22 +86,26 @@ class ChatCompletionRequest(BaseModel):
 def create_app(
     settings: Settings | None = None,
     embedder: Embedder | None = None,
-    generator: OllamaGenerator | None = None,
+    generator: Generator | None = None,
     store: VectorStore | None = None,
 ) -> FastAPI:
     """Build the API. Tests can inject fakes; the server uses local Ollama and Chroma."""
     settings = settings or load_settings()
     embedder = embedder or OllamaEmbedder(settings)
-    generator = generator or OllamaGenerator(settings)
+    generator = generator or build_generator(settings)
     store = store or VectorStore.open(settings)
+    generation_model = (
+        settings.openai_model if settings.generation_provider == "openai" else settings.chat_model
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         configure_logging(settings.log_level)
         logger.info(
-            "RAG API ready public_model=%s chat_model=%s embedding_model=%s",
+            "RAG API ready public_model=%s provider=%s model=%s embedding_model=%s",
             settings.rag_model_name,
-            settings.chat_model,
+            settings.generation_provider,
+            generation_model,
             settings.embedding_model,
         )
         yield
