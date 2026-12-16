@@ -1,0 +1,9 @@
+services:
+  rag:
+    environment:
+      OLLAMA_BASE_URL: http://host.docker.internal:11435
+    depends_on: !reset {}
+
+  ollama:
+    profiles:
+      - local

@@ -212,3 +212,208 @@ The health endpoint is then `http://127.0.0.1:8000/health`. Point a separate Ope
 ```powershell
 pytest
 ```
+
+## Remote GPU deployment
+
+The entire Docker stack can run on a remote Linux server with an NVIDIA GPU.
+
+### Prerequisites
+
+- Docker and Docker Compose
+- NVIDIA driver
+- NVIDIA Container Toolkit
+- SSH access to the server
+
+Verify GPU availability on the server:
+
+```bash
+nvidia-smi
+sudo docker run --rm --gpus all ubuntu nvidia-smi
+```
+
+Clone the repository, create `.env` from `.env.example` and configure the models.
+
+Start the GPU stack:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+```
+
+Pull the models:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec ollama ollama pull qwen3:8b
+sudo docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec ollama ollama pull qwen3-embedding:0.6b
+```
+
+Use both Compose files for all subsequent commands, including ingestion.
+
+### Access remote Open WebUI
+
+Establish an SSH tunnel from the local machine:
+
+```bash
+ssh -o ExitOnForwardFailure=yes -N -L 3002:127.0.0.1:3001 USER@SERVER
+```
+
+Open `http://localhost:3002`.
+
+Keep the SSH tunnel running while using Open WebUI.
+
+## Hybrid development (Remote Ollama)
+
+Hybrid development allows developers to use a remote GPU without running the entire application on the remote server.
+
+| Component | Location |
+| --- | --- |
+| RAG backend | Local |
+| Open WebUI | Local |
+| ChromaDB | Local |
+| PDF documents | Local |
+| Ollama | Remote |
+| Embedding and text generation | Remote GPU |
+
+### Remote server setup
+
+Ollama must be running on the remote server with the required models installed.
+
+The Ollama service requires the following port mapping:
+
+```yaml
+ports:
+  - "127.0.0.1:11434:11434"
+```
+
+This makes the Ollama API accessible through the server's loopback interface without exposing it publicly.
+
+### SSH tunnel
+
+Run the following command on the local machine:
+
+```powershell
+ssh -o ExitOnForwardFailure=yes -N -L 11435:127.0.0.1:11434 USER@SERVER
+```
+
+Port `11435` avoids conflicts with a locally installed Ollama instance using port `11434`.
+
+Keep the SSH tunnel running during development.
+
+Verify connectivity from the Windows host:
+
+```powershell
+curl.exe http://127.0.0.1:11435/api/tags
+```
+
+Verify connectivity from a local Docker container:
+
+```powershell
+docker run --rm python:3.12-slim python -c "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:11435/api/tags', timeout=10).read().decode())"
+```
+
+Both commands should return the available remote models.
+
+### Docker Compose override
+
+`docker-compose.remote.yml` modifies the base configuration:
+
+- Sets `OLLAMA_BASE_URL` to `http://host.docker.internal:11435`.
+- Removes the dependency on the local Ollama container using `!reset`.
+- Prevents the local Ollama container from starting by default using a Compose profile.
+
+A Docker Compose version supporting `!reset` is required.
+
+Network flow:
+
+Local RAG container → Windows host:11435 → SSH tunnel → server loopback:11434 → remote Ollama container
+
+### Start the local stack
+
+Validate the combined configuration:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.remote.yml config
+```
+
+Stop the previous local stack:
+
+```powershell
+docker compose down
+```
+
+Start the hybrid stack:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.remote.yml up -d --build
+```
+
+Verify running containers:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.remote.yml ps
+```
+
+Only `rag` and `open-webui` should be running locally.
+
+Open `http://localhost:3001`.
+
+No additional SSH tunnel for Open WebUI is required.
+
+### Hardware configuration
+
+Recommended starting configuration for a remote GPU with sufficient VRAM:
+
+```env
+NUM_CTX=8192
+EMBED_BATCH_SIZE=16
+EMBEDDING_NUM_GPU=
+GENERATION_PROVIDER=ollama
+```
+
+These settings can be adjusted depending on the available remote hardware.
+
+### Ingest PDFs
+
+Place PDF files in the local `data/pdfs` directory.
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.remote.yml stop rag
+docker compose -f docker-compose.yml -f docker-compose.remote.yml run --rm rag python scripts/ingest.py
+docker compose -f docker-compose.yml -f docker-compose.remote.yml start rag
+```
+
+PDF processing and vector storage remain local. Embedding computation runs on the remote Ollama instance.
+
+The local and remote vector indexes are independent.
+
+### Stop the local stack
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.remote.yml down
+```
+
+Close the SSH tunnel when it is no longer required.
+
+Use both Compose files for all subsequent local Compose commands.
+
+### Security
+
+- Ollama, RAG and Open WebUI host ports are bound to the loopback interface.
+- Remote access is provided through encrypted SSH tunnels.
+- No public Ollama API port is required.
+- Document chunks, queries and generation prompts are transmitted to the remote Ollama server.
+- Only use trusted and authorised remote infrastructure.
+
+## Deployment overview
+
+| Mode | Application | Ollama | Compose files |
+| --- | --- | --- | --- |
+| Local CPU | Local | Local CPU | Base |
+| Local GPU | Local | Local GPU | Base + GPU |
+| Remote GPU | Remote | Remote GPU | Base + GPU |
+| Hybrid development | Local | Remote GPU | Base + Remote |
+
+Compose files:
+
+- Base: `docker-compose.yml`
+- GPU: `docker-compose.gpu.yml`
+- Remote: `docker-compose.remote.yml`
