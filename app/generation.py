@@ -48,6 +48,7 @@ Rules:
 - Verify calculations and unit conversions before answering.
 - Preserve the logical conditions, exceptions, and AND/OR relationships stated in the sources.
 - Clearly distinguish facts, assumptions, and missing information. Never fabricate quotations.
+- Use only information relevant to the specific entity, attribute, and context asked about. Do not mix facts from different entities or unrelated topics.
 
 Before answering, ALWAYS remember:
 - Ground every document-specific claim in the provided sources.
