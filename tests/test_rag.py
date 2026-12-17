@@ -28,6 +28,7 @@ from app.generation import (
     build_generator,
     SYSTEM_PROMPT,
     finalize_answer,
+    format_sources_block,
     not_found_message,
     sanitize_citations,
 )
@@ -38,6 +39,8 @@ from app.ingestion import (
     chunk_blocks,
     chunk_pages,
     count_tokens,
+    document_title,
+    embedding_input,
     extract_pdf,
     extract_pdf_blocks,
     file_sha256,
@@ -212,7 +215,9 @@ def test_chunk_pages_overlap_and_page_bounds() -> None:
 
 def test_support_hours_and_it_support_are_separate_chunks() -> None:
     path = Path(__file__).resolve().parents[1] / "data" / "pdfs" / "RAG_Testdokument.pdf"
-    chunks = chunk_blocks(extract_pdf_blocks(path), max_tokens=512)
+    blocks = extract_pdf_blocks(path)
+    title = document_title(blocks) or path.stem
+    chunks = chunk_blocks(blocks, max_tokens=512, document_title=title)
     hours = [chunk for chunk in chunks if "40 Stunden" in chunk.text]
     support = [chunk for chunk in chunks if "08:00 bis 17:00" in chunk.text]
     assert len(hours) == 1
@@ -227,6 +232,97 @@ def test_support_hours_and_it_support_are_separate_chunks() -> None:
     assert (support[0].page_start, support[0].page_end) == (1, 1)
     assert (hours[0].page_start, hours[0].page_end) == (1, 1)
     assert not any("40 Stunden" in chunk.text and "08:00" in chunk.text for chunk in chunks)
+    assert title == "RAG-Testdokument – Test AG"
+    assert {chunk.document_title for chunk in chunks} == {title}
+
+
+def test_aurora_chunks_carry_the_document_title_without_changing_section_text() -> None:
+    path = Path(__file__).resolve().parents[1] / "data" / "pdfs" / "RAG_Testdokument_2.pdf"
+    blocks = extract_pdf_blocks(path)
+    title = document_title(blocks)
+    chunks = chunk_blocks(blocks, max_tokens=512, document_title=title)
+    assert title == "RAG-Testdokument 2 – Projekt Aurora"
+    assert chunks
+    assert all(chunk.document_title == title for chunk in chunks)
+    backup = [chunk for chunk in chunks if "täglich" in chunk.text]
+    assert len(backup) == 1
+    assert backup[0].text.startswith("Datensicherung")
+    assert "84 500" not in backup[0].text
+    assert not backup[0].text.startswith(title)
+
+
+def test_embedding_input_prefixes_the_title_once() -> None:
+    title = "RAG-Testdokument 2 – Projekt Aurora"
+    section = "Datensicherung\nProjektdateien werden täglich um 21:15 Uhr gesichert."
+    assert embedding_input(title, section) == f"{title}\n{section}"
+    titled = f"{title}\nFiktive interne Projektrichtlinie – ausschliesslich Testdaten"
+    assert embedding_input(title, titled) == titled
+    assert embedding_input("", section) == section
+
+
+def test_ingest_embeds_the_title_and_stores_the_section_text(tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parents[1] / "data" / "pdfs" / "RAG_Testdokument_2.pdf"
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    target = pdf_dir / source.name
+    target.write_bytes(source.read_bytes())
+    settings = make_settings(tmp_path, pdf_dir=pdf_dir, chunk_size_tokens=512, chunk_overlap_tokens=120)
+    store = VectorStore.open(settings)
+    embedder = HashEmbedder()
+    seen: list[str] = []
+    original = embedder.embed_documents
+
+    def record(texts: list[str]) -> list[list[float]]:
+        seen.extend(texts)
+        return original(texts)
+
+    embedder.embed_documents = record  # type: ignore[method-assign]
+    ingest_pdfs(pdf_dir, store, embedder)
+    stored = documents_for(store, source.name)
+    title = "RAG-Testdokument 2 – Projekt Aurora"
+    backup = next(text for text in stored if "täglich" in text)
+    assert backup.startswith("Datensicherung")
+    assert title not in backup.split("\n", 1)[0]
+    assert f"{title}\n{backup}" in seen
+    title_chunk = next(text for text in stored if text.startswith(title))
+    assert title_chunk in seen
+    assert f"{title}\n{title_chunk}" not in seen
+    batch = store._collection.get(where={"source_path": source.name}, include=["metadatas"])
+    assert {item["document_title"] for item in batch["metadatas"]} == {title}
+    digest = file_sha256(target)
+    indexes = [int(item["chunk_index"]) for item in batch["metadatas"]]
+    expected = {make_chunk_id(digest, index, 512, 120) for index in indexes}
+    assert set(batch["ids"]) == expected
+
+
+def test_missing_title_falls_back_to_the_filename_stem(tmp_path: Path) -> None:
+    pdf_dir = tmp_path / "pdfs"
+    write_pdf(pdf_dir / "plain.pdf", ["No heading here, just a sentence."])
+    settings = make_settings(tmp_path, pdf_dir=pdf_dir)
+    store = VectorStore.open(settings)
+    ingest_pdfs(pdf_dir, store, HashEmbedder())
+    batch = store._collection.get(where={"source_path": "plain.pdf"}, include=["metadatas", "documents"])
+    assert batch["metadatas"][0]["document_title"] == "plain"
+    assert "plain" not in batch["documents"][0]
+
+
+def test_generation_context_includes_the_document_title() -> None:
+    hit = _hit("aurora.pdf", 1)
+    hit = RetrievedChunk(
+        chunk_id=hit.chunk_id,
+        text="Datensicherung\nProjektdateien werden täglich gesichert.",
+        filename=hit.filename,
+        source_path=hit.source_path,
+        page=hit.page,
+        page_end=hit.page_end,
+        distance=hit.distance,
+        similarity=hit.similarity,
+        document_title="RAG-Testdokument 2 – Projekt Aurora",
+    )
+    block = format_sources_block([hit])
+    assert "RAG-Testdokument 2 – Projekt Aurora" in block
+    assert "filename=aurora.pdf page 1" in block
+    assert "Datensicherung" in block
 
 
 def test_long_section_splits_on_sentences_without_crossing_sections() -> None:
@@ -322,7 +418,8 @@ def test_same_bytes_produce_the_same_document_hash(tmp_path: Path) -> None:
     assert file_sha256(path) == file_sha256(path)
 
 
-def test_previous_chunking_schema_is_incompatible(tmp_path: Path) -> None:
+@pytest.mark.parametrize("schema_version", ["1", "2"])
+def test_previous_chunking_schema_is_incompatible(tmp_path: Path, schema_version: str) -> None:
     settings = make_settings(tmp_path)
     store = VectorStore.open(settings)
     metadata = {
@@ -330,7 +427,7 @@ def test_previous_chunking_schema_is_incompatible(tmp_path: Path) -> None:
         for key, value in dict(store._collection.metadata or {}).items()
         if key != "hnsw:space"
     }
-    metadata["schema_version"] = "1"
+    metadata["schema_version"] = schema_version
     store._collection.modify(metadata=metadata)
     with pytest.raises(IncompatibleCollectionError):
         VectorStore.open(settings)
@@ -357,6 +454,7 @@ def test_retrieval_returns_source_metadata(tmp_path: Path) -> None:
             page_end=6,
             chunk_index=0,
             content_hash="hash-target",
+            document_title="Notes",
         ),
         ChunkRecord(
             chunk_id="middle",
@@ -388,6 +486,7 @@ def test_retrieval_returns_source_metadata(tmp_path: Path) -> None:
     assert best.page == 5
     assert best.page_end == 6
     assert best.text == "target passage"
+    assert best.document_title == "Notes"
     assert best.distance == pytest.approx(0.0, abs=1e-5)
     assert best.similarity == pytest.approx(1.0 - best.distance, abs=1e-5)
 
@@ -713,6 +812,7 @@ def test_api_shapes_with_mocked_ollama(tmp_path: Path) -> None:
                 page_end=4,
                 chunk_index=0,
                 content_hash="alpha-hash",
+                document_title="Alpha paper",
             )
         ],
         [[1.0, 0.0, 0.0]],
@@ -788,6 +888,7 @@ def test_api_shapes_with_mocked_ollama(tmp_path: Path) -> None:
         body = retrieved.json()
         assert "calibrated confidence" in body["note"]
         assert body["hits"][0]["filename"] == "alpha.pdf"
+        assert body["hits"][0]["document_title"] == "Alpha paper"
         assert body["hits"][0]["page"] == 3
         assert body["hits"][0]["page_end"] == 4
         assert body["hits"][0]["chunk_id"] == "alpha"

@@ -127,7 +127,10 @@ def build_chat_messages(
 def format_sources_block(hits: list[RetrievedChunk]) -> str:
     blocks: list[str] = []
     for number, hit in enumerate(hits, start=1):
-        blocks.append(f"[{number}] filename={hit.filename} {_page_label(hit, german=False)}\n{hit.text}")
+        header = f"[{number}] filename={hit.filename} {_page_label(hit, german=False)}"
+        if hit.document_title:
+            header = f"{header}\n{hit.document_title}"
+        blocks.append(f"{header}\n{hit.text}")
     return "<sources>\n" + "\n\n".join(blocks) + "\n</sources>"
 
 

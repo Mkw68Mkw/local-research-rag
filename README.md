@@ -136,7 +136,9 @@ The ingest command indexes new files, reindexes a file whose bytes changed, skip
 
 To remove a document from the index, delete it from `data/pdfs` and run the ingest command again.
 
-Changing `EMBEDDING_MODEL`, `CHUNK_SIZE_TOKENS`, or `CHUNK_OVERLAP_TOKENS`, or moving to a newer chunking strategy, makes the existing collection unusable. Remove the `rag_chroma` volume and ingest again. `CHUNK_SIZE_TOKENS` is the maximum section size, not a target length.
+Changing `EMBEDDING_MODEL`, `CHUNK_SIZE_TOKENS`, or `CHUNK_OVERLAP_TOKENS`, or moving to a newer indexing version, makes the existing collection unusable. Remove the `rag_chroma` volume and ingest again. `CHUNK_SIZE_TOKENS` is the maximum section size, not a target length.
+
+The document title is the first bold heading with the largest font size. A larger bold running header can be selected instead of the real title. A title that is not bold, or that exists only in an image, is not detected, and the filename without its extension is used instead. The title is stored as metadata and sent with the section text to the embedding model. When the chunk text already starts with that title, the embedding input is not prefixed again.
 
 ## Access
 

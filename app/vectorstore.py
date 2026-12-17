@@ -20,9 +20,10 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
-# Bumped when chunking changes in a way the token settings cannot describe.
-# Version 2 is structure-aware section chunking with no overlap across sections.
-SCHEMA_VERSION = "2"
+# Bumped when stored chunks or their embeddings change in a way the token
+# settings cannot describe. Version 3 adds the document title to metadata
+# and to the embedding input.
+SCHEMA_VERSION = "3"
 VECTOR_SPACE = "cosine"
 
 
@@ -81,6 +82,7 @@ class ChunkRecord:
     page_end: int
     chunk_index: int
     content_hash: str
+    document_title: str = ""
 
     def metadata(self) -> dict[str, str | int]:
         return {
@@ -90,6 +92,7 @@ class ChunkRecord:
             "page_end": self.page_end,
             "chunk_index": self.chunk_index,
             "content_hash": self.content_hash,
+            "document_title": self.document_title,
         }
 
 

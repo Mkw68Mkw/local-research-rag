@@ -52,6 +52,7 @@ class HitModel(BaseModel):
     page_end: int
     distance: float
     similarity: float = Field(description=DISTANCE_NOTE)
+    document_title: str = ""
 
 
 class QueryResponse(BaseModel):
@@ -333,6 +334,7 @@ def _hit_model(hit) -> HitModel:
         page_end=hit.page_end,
         distance=hit.distance,
         similarity=hit.similarity,
+        document_title=hit.document_title,
     )
 
 

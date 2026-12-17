@@ -40,6 +40,7 @@ class TextChunk:
     text: str
     page_start: int
     page_end: int
+    document_title: str = ""
 
 
 @dataclass(frozen=True)
@@ -47,11 +48,13 @@ class TextBlock:
     """One PDF text block in reading order.
 
     `is_heading` comes from the PDF font size and bold flag, not from punctuation.
+    `font_size` keeps the heading level so the document title can be chosen once.
     """
 
     page_number: int
     text: str
     is_heading: bool
+    font_size: float = 0.0
 
 
 @dataclass
@@ -162,6 +165,7 @@ def extract_pdf_blocks(path: Path) -> list[TextBlock]:
                 page_number=page_number,
                 text=text,
                 is_heading=bold and size > body_size + 0.5,
+                font_size=round(size, 1),
             )
             for page_number, text, bold, size in raw
         ]
@@ -215,11 +219,29 @@ def chunk_pages(pages: list[PageText], chunk_size: int, overlap: int) -> list[Te
     return chunks
 
 
-def chunk_blocks(blocks: list[TextBlock], max_tokens: int) -> list[TextChunk]:
+def document_title(blocks: list[TextBlock]) -> str:
+    """Return the first bold heading with the largest font size, or an empty string."""
+    headings = [block for block in blocks if block.is_heading and block.font_size > 0]
+    if not headings:
+        return ""
+    largest = max(block.font_size for block in headings)
+    for block in headings:
+        if block.font_size == largest:
+            return block.text
+    return ""
+
+
+def chunk_blocks(
+    blocks: list[TextBlock],
+    max_tokens: int,
+    *,
+    document_title: str = "",
+) -> list[TextChunk]:
     """Chunk by heading and paragraph, using `max_tokens` only as a ceiling.
 
     Adjacent sections are not merged and do not overlap. A section that exceeds
     the ceiling is split on sentence boundaries. The heading stays with each piece.
+    `document_title` is copied onto every chunk and is not written into the text.
     """
     if max_tokens < 1:
         raise ValueError("max_tokens must be at least 1")
@@ -234,9 +256,19 @@ def chunk_blocks(blocks: list[TextBlock], max_tokens: int) -> list[TextChunk]:
                     text=text,
                     page_start=page_start,
                     page_end=page_end,
+                    document_title=document_title,
                 )
             )
     return chunks
+
+
+def embedding_input(title: str, text: str) -> str:
+    """Prefix the title once. A chunk that already starts with the title stays unchanged."""
+    body = text.strip()
+    heading = title.strip()
+    if not heading or body.startswith(heading):
+        return body
+    return f"{heading}\n{body}"
 
 
 def make_chunk_id(content_hash: str, chunk_index: int, chunk_size: int, overlap: int) -> str:
@@ -334,7 +366,8 @@ def ingest_pdfs(pdf_dir: Path, store: VectorStore, embedder: Embedder) -> Ingest
                 indexed_hashes.discard(existing_hash)
             continue
 
-        chunks = chunk_blocks(blocks, store.chunk_size)
+        title = document_title(blocks) or path.stem
+        chunks = chunk_blocks(blocks, store.chunk_size, document_title=title)
         if not chunks:
             logger.warning("Skipping PDF %s because chunking produced no text", key)
             report.skipped_empty.append(key)
@@ -350,11 +383,14 @@ def ingest_pdfs(pdf_dir: Path, store: VectorStore, embedder: Embedder) -> Ingest
                 page_end=chunk.page_end,
                 chunk_index=chunk.index,
                 content_hash=digest,
+                document_title=chunk.document_title,
             )
             for chunk in chunks
         ]
         try:
-            embeddings = embedder.embed_documents([record.text for record in records])
+            embeddings = embedder.embed_documents(
+                [embedding_input(record.document_title, record.text) for record in records]
+            )
         except Exception:
             logger.exception("Embedding failed for %s", key)
             raise

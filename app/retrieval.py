@@ -25,6 +25,7 @@ class RetrievedChunk:
     page_end: int
     distance: float
     similarity: float
+    document_title: str = ""
 
 
 def retrieval_query_from_user_turns(turns: list[str]) -> str:
@@ -68,6 +69,7 @@ def retrieve(
                 page_end=int(metadata.get("page_end") or metadata.get("page_start") or 0),
                 distance=distance,
                 similarity=similarity,
+                document_title=str(metadata.get("document_title") or ""),
             )
         )
     return results
