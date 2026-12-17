@@ -381,14 +381,14 @@ def test_prompt_requires_real_citations_and_ignores_injected_instructions() -> N
     assert sanitize_citations("See [1] and [2].", 1) == "See [1] and."
 
 
-def _hit(filename: str, page: int) -> RetrievedChunk:
+def _hit(filename: str, page: int, page_end: int | None = None) -> RetrievedChunk:
     return RetrievedChunk(
         chunk_id=filename,
         text=f"text from {filename}",
         filename=filename,
         source_path=filename,
         page=page,
-        page_end=page,
+        page_end=page if page_end is None else page_end,
         distance=0.2,
         similarity=0.8,
     )
@@ -407,6 +407,35 @@ def test_only_cited_sources_are_appended_with_original_numbers() -> None:
     assert "[2]" not in sources
     assert "b.pdf" not in answer
     assert sources.index("[3]") < sources.index("[1]")
+
+
+@pytest.mark.parametrize(
+    ("question", "page", "page_end", "heading", "label"),
+    [
+        ("Wer leitet Aurora?", 1, 1, "Quellen", "Seite 1"),
+        ("Werden Backups bei Borealis 45 Tage aufbewahrt?", 1, 1, "Quellen", "Seite 1"),
+        ("Welche Frist gilt für die Aufbewahrung?", 3, 4, "Quellen", "Seiten 3-4"),
+        ("Who leads Aurora?", 1, 1, "Sources", "page 1"),
+        ("How long are the backups kept?", 3, 4, "Sources", "pages 3-4"),
+        ("Quand se termine le projet Aurora ?", 1, 1, "Sources", "page 1"),
+        ("Dove si trova il documento?", 3, 4, "Sources", "pages 3-4"),
+    ],
+)
+def test_source_labels_match_question_language(
+    question: str,
+    page: int,
+    page_end: int,
+    heading: str,
+    label: str,
+) -> None:
+    answer = finalize_answer(
+        "Cited claim [1].",
+        [_hit("aurora.pdf", page, page_end)],
+        question,
+    )
+    assert answer.endswith(f"\n{heading}:\n[1] aurora.pdf, {label}")
+    other_heading = "Sources" if heading == "Quellen" else "Quellen"
+    assert f"{other_heading}:" not in answer
 
 
 def test_answer_without_citations_has_no_source_list() -> None:
@@ -739,7 +768,9 @@ def test_api_shapes_with_mocked_ollama(tmp_path: Path) -> None:
         assert "[1]" in content
         assert "[9]" not in content
         assert "alpha.pdf" in content
-        assert "Seiten 3-4" in content or "pages 3-4" in content
+        assert "Sources:" in content
+        assert "[1] alpha.pdf, pages 3-4" in content
+        assert "Quellen:" not in content
 
         direct = api.post("/rag/query", headers=headers, json={"question": "What was found?"})
         assert direct.status_code == 200

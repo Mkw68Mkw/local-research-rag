@@ -24,7 +24,11 @@ _TRAILING_BIBLIOGRAPHY = re.compile(
 )
 _GERMAN_CHARS = re.compile(r"[äöüÄÖÜß]")
 _GERMAN_WORDS = re.compile(
-    r"\b(und|oder|der|die|das|den|dem|des|ein|eine|einer|nicht|ist|sind|wie|welche|warum|über|für|auf|vom|zum|zur)\b",
+    r"\b(und|oder|der|die|das|den|dem|des|ein|eine|einer|"
+    r"nicht|ist|sind|wie|welche|welcher|welches|warum|"
+    r"wer|wem|wen|wann|wo|wohin|woher|über|für|auf|"
+    r"vom|zum|zur|werden|wird|wurde|wurden|bei|von|"
+    r"mit|nach|haben|hat|dass)\b",
     re.IGNORECASE,
 )
 
@@ -44,6 +48,15 @@ Rules:
 - Verify calculations and unit conversions before answering.
 - Preserve the logical conditions, exceptions, and AND/OR relationships stated in the sources.
 - Clearly distinguish facts, assumptions, and missing information. Never fabricate quotations.
+
+Before answering, ALWAYS remember:
+- Ground every document-specific claim in the provided sources.
+- Double-check calculations, comparisons, and logical conclusions.
+- Ensure your final answer does not contradict your own statements.
+- Answer only what the user asked.
+- Use valid inline citations only. Never append a source list.
+- Proofread your answer for grammar, spelling, and punctuation before responding.
+
 """
 
 NOT_FOUND_EN = "The requested information could not be found in the provided documents."

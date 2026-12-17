@@ -162,32 +162,47 @@ Invoke-RestMethod http://127.0.0.1:8001/health
 
 ## Rebuild, stop, and start
 
-After application code changes:
-
+After application code changes (including system prompt changes):
 ```powershell
-docker compose -f docker-compose.yml up -d --build
+docker compose -f docker-compose.yml up -d --build rag
 ```
 
-After `.env` changes, recreate the RAG container:
-
+After `.env` changes affecting the RAG service:
 ```powershell
 docker compose -f docker-compose.yml up -d --force-recreate rag
 ```
 
-After a change to `OLLAMA_MAX_LOADED_MODELS` or `OLLAMA_KEEP_ALIVE`, recreate the Ollama container. Include `-f docker-compose.gpu.yml` when that stack is in use.
+After changes to `OLLAMA_MAX_LOADED_MODELS` or `OLLAMA_KEEP_ALIVE`:
+```powershell
+docker compose -f docker-compose.yml up -d --force-recreate ollama
+```
 
+Stop and restart existing containers:
 ```powershell
 docker compose -f docker-compose.yml stop
 docker compose -f docker-compose.yml start
 ```
 
-`stop` keeps containers. `start` runs them again without a rebuild.
+Include the corresponding Compose override for your deployment mode:
+- GPU: `-f docker-compose.gpu.yml`
+- Hybrid: `-f docker-compose.remote.yml`
+
+In hybrid mode, Ollama configuration changes must be applied on the remote server.
+
+`stop` and `start` preserve existing containers without rebuilding
+or applying configuration changes.
+
+Recreating Ollama unloads its models, which must be loaded again.
 
 ## Optional OpenAI generation
 
+> **WARNING: FOR TESTING PURPOSES ONLY. USE ONLY NON-CONFIDENTIAL AND NON-INTERNAL DOCUMENTS.**
+
 Set `GENERATION_PROVIDER=openai`, plus `OPENAI_MODEL`, `OPENAI_API_KEY`, and `OPENAI_BASE_URL`, then recreate the RAG container.
 
-Embeddings still use local Ollama. Chat requests, including retrieved passages and the conversation sent to the generator, are posted to `OPENAI_BASE_URL`. That sends document text to an external service. Leave the provider on `ollama` when the documents must stay on this machine.
+Embeddings and the vector database remain local. However, chat requests, including retrieved document passages and conversation history, are sent to `OPENAI_BASE_URL`. Local storage does not prevent document content from being transmitted to an external service during generation.
+
+Leave the provider on `ollama` when working with confidential documents or when all data must remain on this machine.
 
 `NUM_CTX` and `TEMPERATURE` are not sent to the OpenAI endpoint.
 
