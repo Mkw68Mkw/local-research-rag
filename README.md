@@ -136,7 +136,7 @@ The ingest command indexes new files, reindexes a file whose bytes changed, skip
 
 To remove a document from the index, delete it from `data/pdfs` and run the ingest command again.
 
-Changing `EMBEDDING_MODEL`, `CHUNK_SIZE_TOKENS`, or `CHUNK_OVERLAP_TOKENS` makes the existing collection unusable. Remove the `rag_chroma` volume and ingest again.
+Changing `EMBEDDING_MODEL`, `CHUNK_SIZE_TOKENS`, or `CHUNK_OVERLAP_TOKENS`, or moving to a newer chunking strategy, makes the existing collection unusable. Remove the `rag_chroma` volume and ingest again. `CHUNK_SIZE_TOKENS` is the maximum section size, not a target length.
 
 ## Access
 

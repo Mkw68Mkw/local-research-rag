@@ -67,7 +67,7 @@ class Settings:
 def load_settings() -> Settings:
     """Load settings from the project `.env` file and the process environment."""
     load_dotenv(PROJECT_ROOT / ".env")
-    chunk_size = _env_int("CHUNK_SIZE_TOKENS", 800)
+    chunk_size = _env_int("CHUNK_SIZE_TOKENS", 512)
     chunk_overlap = _env_int("CHUNK_OVERLAP_TOKENS", 120)
     if chunk_size < 1:
         raise ValueError("CHUNK_SIZE_TOKENS must be at least 1")

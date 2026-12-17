@@ -42,6 +42,18 @@ class TextChunk:
     page_end: int
 
 
+@dataclass(frozen=True)
+class TextBlock:
+    """One PDF text block in reading order.
+
+    `is_heading` comes from the PDF font size and bold flag, not from punctuation.
+    """
+
+    page_number: int
+    text: str
+    is_heading: bool
+
+
 @dataclass
 class IngestReport:
     """Summary of one ingestion run."""
@@ -122,6 +134,45 @@ def extract_pdf(path: Path) -> list[PageText]:
         document.close()
 
 
+def extract_pdf_blocks(path: Path) -> list[TextBlock]:
+    """Read text blocks with heading marks taken from bold text larger than the body."""
+    import pymupdf
+
+    try:
+        document = pymupdf.open(path)
+    except Exception as exc:
+        raise PdfReadError(f"Unreadable PDF '{path.name}': {exc}") from exc
+
+    try:
+        if getattr(document, "needs_pass", False) or getattr(document, "is_encrypted", False):
+            if not document.authenticate(""):
+                raise PdfReadError(f"Encrypted PDF skipped: {path.name}")
+        raw: list[tuple[int, str, bool, float]] = []
+        for page_number, page in enumerate(document, start=1):
+            data = page.get_text("dict") or {}
+            for block in data.get("blocks") or []:
+                parsed = _parse_text_block(block)
+                if parsed is None:
+                    continue
+                text, bold, size = parsed
+                raw.append((page_number, text, bold, size))
+        body_size = _body_font_size(raw)
+        return [
+            TextBlock(
+                page_number=page_number,
+                text=text,
+                is_heading=bold and size > body_size + 0.5,
+            )
+            for page_number, text, bold, size in raw
+        ]
+    except PdfReadError:
+        raise
+    except Exception as exc:
+        raise PdfReadError(f"Unreadable PDF '{path.name}': {exc}") from exc
+    finally:
+        document.close()
+
+
 def chunk_pages(pages: list[PageText], chunk_size: int, overlap: int) -> list[TextChunk]:
     """Split pages into overlapping token windows without dropping page bounds.
 
@@ -161,6 +212,30 @@ def chunk_pages(pages: list[PageText], chunk_size: int, overlap: int) -> list[Te
         if start + chunk_size >= len(tokens):
             break
         start += step
+    return chunks
+
+
+def chunk_blocks(blocks: list[TextBlock], max_tokens: int) -> list[TextChunk]:
+    """Chunk by heading and paragraph, using `max_tokens` only as a ceiling.
+
+    Adjacent sections are not merged and do not overlap. A section that exceeds
+    the ceiling is split on sentence boundaries. The heading stays with each piece.
+    """
+    if max_tokens < 1:
+        raise ValueError("max_tokens must be at least 1")
+    chunks: list[TextChunk] = []
+    for section in _group_sections(blocks):
+        for text, page_start, page_end in _split_section(section, max_tokens):
+            if not text:
+                continue
+            chunks.append(
+                TextChunk(
+                    index=len(chunks),
+                    text=text,
+                    page_start=page_start,
+                    page_end=page_end,
+                )
+            )
     return chunks
 
 
@@ -245,13 +320,13 @@ def ingest_pdfs(pdf_dir: Path, store: VectorStore, embedder: Embedder) -> Ingest
             continue
 
         try:
-            pages = extract_pdf(path)
+            blocks = extract_pdf_blocks(path)
         except PdfReadError as exc:
             logger.warning("%s", exc)
             report.skipped_unreadable.append(key)
             continue
 
-        if not pages:
+        if not blocks:
             logger.warning("Skipping empty PDF %s", key)
             report.skipped_empty.append(key)
             if existing_hash:
@@ -259,7 +334,7 @@ def ingest_pdfs(pdf_dir: Path, store: VectorStore, embedder: Embedder) -> Ingest
                 indexed_hashes.discard(existing_hash)
             continue
 
-        chunks = chunk_pages(pages, store.chunk_size, store.chunk_overlap)
+        chunks = chunk_blocks(blocks, store.chunk_size)
         if not chunks:
             logger.warning("Skipping PDF %s because chunking produced no text", key)
             report.skipped_empty.append(key)
@@ -301,6 +376,165 @@ def ingest_pdfs(pdf_dir: Path, store: VectorStore, embedder: Embedder) -> Ingest
         logger.info("Indexed %s (%s chunks)", key, len(records))
 
     return report
+
+
+@dataclass
+class _Section:
+    heading: str
+    heading_page: int
+    paragraphs: list[tuple[int, str]]
+
+    def pages(self) -> list[int]:
+        found = [page for page, _ in self.paragraphs]
+        if self.heading:
+            found.append(self.heading_page)
+        return found
+
+
+def _parse_text_block(block: dict) -> tuple[str, bool, float] | None:
+    if block.get("type", 0) != 0:
+        return None
+    lines: list[str] = []
+    sizes: list[float] = []
+    bolds: list[bool] = []
+    for line in block.get("lines") or []:
+        pieces: list[str] = []
+        for span in line.get("spans") or []:
+            raw = str(span.get("text") or "")
+            if not raw.strip():
+                continue
+            pieces.append(raw)
+            sizes.append(float(span.get("size") or 0))
+            font = str(span.get("font") or "")
+            flags = int(span.get("flags") or 0)
+            bolds.append(bool(flags & 16) or "bold" in font.lower())
+        if pieces:
+            lines.append("".join(pieces).strip())
+    if not lines:
+        return None
+    text = normalize_whitespace("\n".join(lines)).replace("\n", " ")
+    text = re.sub(r" {2,}", " ", text).strip()
+    if not text:
+        return None
+    return text, bool(bolds) and all(bolds), max(sizes) if sizes else 0.0
+
+
+def _body_font_size(blocks: list[tuple[int, str, bool, float]]) -> float:
+    """Most common non-bold size. Headings are the bold text larger than this."""
+    sizes = [round(size, 1) for _, _, bold, size in blocks if not bold and size > 0]
+    if not sizes:
+        sizes = [round(size, 1) for _, _, _, size in blocks if size > 0]
+    if not sizes:
+        return 0.0
+    return float(max(set(sizes), key=sizes.count))
+
+
+def _group_sections(blocks: list[TextBlock]) -> list[_Section]:
+    sections: list[_Section] = []
+    current: _Section | None = None
+    for block in blocks:
+        if block.is_heading:
+            if current is not None:
+                sections.append(current)
+            current = _Section(block.text, block.page_number, [])
+            continue
+        if current is not None and current.heading:
+            current.paragraphs.append((block.page_number, block.text))
+            continue
+        if current is not None:
+            sections.append(current)
+        sections.append(_Section("", 0, [(block.page_number, block.text)]))
+        current = None
+    if current is not None and (current.heading or current.paragraphs):
+        sections.append(current)
+    return sections
+
+
+def _render_section(heading: str, paragraphs: list[str]) -> str:
+    body = "\n\n".join(paragraph for paragraph in paragraphs if paragraph)
+    if heading and body:
+        return f"{heading}\n{body}"
+    return heading or body
+
+
+def _sentences(paragraph: str) -> list[str]:
+    parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", paragraph.strip()) if part.strip()]
+    return parts or ([paragraph.strip()] if paragraph.strip() else [])
+
+
+def _split_section(section: _Section, max_tokens: int) -> list[tuple[str, int, int]]:
+    paragraphs = [text for _, text in section.paragraphs]
+    full = _render_section(section.heading, paragraphs)
+    pages = section.pages()
+    if not full or not pages:
+        return []
+    if count_tokens(full) <= max_tokens:
+        return [(full, min(pages), max(pages))]
+
+    sentences = [
+        (page, sentence)
+        for page, paragraph in section.paragraphs
+        for sentence in _sentences(paragraph)
+    ]
+    if not sentences:
+        return [(full, min(pages), max(pages))]
+
+    pieces: list[tuple[str, int, int]] = []
+    current: list[tuple[int, str]] = []
+
+    def flush() -> None:
+        if not current and not section.heading:
+            return
+        text = _render_section(section.heading, [" ".join(sentence for _, sentence in current)])
+        piece_pages = [page for page, _ in current]
+        if section.heading:
+            piece_pages.append(section.heading_page)
+        if text and piece_pages:
+            pieces.append((text, min(piece_pages), max(piece_pages)))
+        current.clear()
+
+    for page, sentence in sentences:
+        alone = _render_section(section.heading, [sentence])
+        if count_tokens(alone) > max_tokens:
+            flush()
+            pieces.extend(
+                _split_oversized(section.heading, section.heading_page, page, sentence, max_tokens)
+            )
+            continue
+        trial = _render_section(
+            section.heading,
+            [" ".join(item for _, item in current) + (" " if current else "") + sentence],
+        )
+        if current and count_tokens(trial) > max_tokens:
+            flush()
+        current.append((page, sentence))
+    flush()
+    return pieces
+
+
+def _split_oversized(
+    heading: str,
+    heading_page: int,
+    page: int,
+    sentence: str,
+    max_tokens: int,
+) -> list[tuple[str, int, int]]:
+    """Token-split one sentence that is itself larger than the ceiling."""
+    prefix = f"{heading}\n" if heading else ""
+    budget = max_tokens - count_tokens(prefix)
+    pieces: list[tuple[str, int, int]] = []
+    if budget < 1:
+        if heading:
+            pieces.append((heading, heading_page, heading_page))
+        windows = chunk_pages([PageText(page, sentence)], max_tokens, 0)
+        return pieces + [(window.text, window.page_start, window.page_end) for window in windows]
+    windows = chunk_pages([PageText(page, sentence)], budget, 0)
+    for window in windows:
+        pages = [window.page_start, window.page_end]
+        if heading:
+            pages.append(heading_page)
+        pieces.append((f"{prefix}{window.text}", min(pages), max(pages)))
+    return pieces
 
 
 def _render_window(window: list[_Token], page_text: dict[int, str]) -> str:

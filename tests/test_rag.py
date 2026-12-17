@@ -34,9 +34,12 @@ from app.generation import (
 from app.ingestion import (
     TOKEN_RE,
     PageText,
+    TextBlock,
+    chunk_blocks,
     chunk_pages,
     count_tokens,
     extract_pdf,
+    extract_pdf_blocks,
     file_sha256,
     ingest_pdfs,
     make_chunk_id,
@@ -207,6 +210,46 @@ def test_chunk_pages_overlap_and_page_bounds() -> None:
     assert "a0" not in separate[1].text
 
 
+def test_support_hours_and_it_support_are_separate_chunks() -> None:
+    path = Path(__file__).resolve().parents[1] / "data" / "pdfs" / "RAG_Testdokument.pdf"
+    chunks = chunk_blocks(extract_pdf_blocks(path), max_tokens=512)
+    hours = [chunk for chunk in chunks if "40 Stunden" in chunk.text]
+    support = [chunk for chunk in chunks if "08:00 bis 17:00" in chunk.text]
+    assert len(hours) == 1
+    assert len(support) == 1
+    assert hours[0] is not support[0]
+    assert hours[0].text.startswith("Arbeitszeit")
+    assert "IT-Support" not in hours[0].text
+    assert support[0].text.startswith("IT-Support")
+    assert "Der IT-Support ist montags bis freitags von 08:00 bis 17:00 Uhr erreichbar." in support[0].text
+    assert "40 Stunden" not in support[0].text
+    assert "Ferientage" not in support[0].text
+    assert (support[0].page_start, support[0].page_end) == (1, 1)
+    assert (hours[0].page_start, hours[0].page_end) == (1, 1)
+    assert not any("40 Stunden" in chunk.text and "08:00" in chunk.text for chunk in chunks)
+
+
+def test_long_section_splits_on_sentences_without_crossing_sections() -> None:
+    sentences = [f"Satz {index} bleibt vollständig." for index in range(12)]
+    blocks = [
+        TextBlock(1, "Regeln", True),
+        TextBlock(1, " ".join(sentences), False),
+        TextBlock(2, "Andere", True),
+        TextBlock(2, "Nur dieser Fakt.", False),
+    ]
+    chunks = chunk_blocks(blocks, max_tokens=40)
+    rules = [chunk for chunk in chunks if chunk.text.startswith("Regeln")]
+    other = [chunk for chunk in chunks if "Nur dieser Fakt." in chunk.text]
+    assert len(rules) >= 2
+    assert all(chunk.page_start == 1 and chunk.page_end == 1 for chunk in rules)
+    assert all("Nur dieser Fakt." not in chunk.text for chunk in rules)
+    assert all("Satz" in chunk.text and chunk.text.rstrip().endswith(".") for chunk in rules)
+    assert len(other) == 1
+    assert other[0].text == "Andere\nNur dieser Fakt."
+    assert (other[0].page_start, other[0].page_end) == (2, 2)
+    assert all(count_tokens(chunk.text) <= 40 for chunk in rules)
+
+
 def test_chunk_ids_are_stable_and_change_with_content() -> None:
     first = make_chunk_id("abc", 1, 800, 120)
     assert first == make_chunk_id("abc", 1, 800, 120)
@@ -277,6 +320,20 @@ def test_same_bytes_produce_the_same_document_hash(tmp_path: Path) -> None:
     path = tmp_path / "a.pdf"
     write_pdf(path, ["Hash me."])
     assert file_sha256(path) == file_sha256(path)
+
+
+def test_previous_chunking_schema_is_incompatible(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    store = VectorStore.open(settings)
+    metadata = {
+        key: value
+        for key, value in dict(store._collection.metadata or {}).items()
+        if key != "hnsw:space"
+    }
+    metadata["schema_version"] = "1"
+    store._collection.modify(metadata=metadata)
+    with pytest.raises(IncompatibleCollectionError):
+        VectorStore.open(settings)
 
 
 def test_collection_rejects_a_different_embedding_model(tmp_path: Path) -> None:

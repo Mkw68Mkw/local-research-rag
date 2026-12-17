@@ -20,7 +20,9 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "1"
+# Bumped when chunking changes in a way the token settings cannot describe.
+# Version 2 is structure-aware section chunking with no overlap across sections.
+SCHEMA_VERSION = "2"
 VECTOR_SPACE = "cosine"
 
 
