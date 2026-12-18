@@ -20,7 +20,7 @@ RERANK_TEMPLATE_KEY = "tokenizer.chat_template.rerank"
 DEFAULT_INSTRUCTION = (
     "Given a web search query, retrieve relevant passages that answer the query"
 )
-NEW_INSTRUCTION = (
+V1_INSTRUCTION = (
     "Given a user question, retrieve document passages that contain "
     "information needed to answer the question. Match the specific entity "
     "and requested attribute. For comparisons, retrieve information relevant "
@@ -35,10 +35,15 @@ def main() -> int:
     )
     parser.add_argument("input", type=Path, help="Original GGUF. This file is not modified.")
     parser.add_argument("output", type=Path, help="New GGUF path. Must not already exist.")
+    parser.add_argument(
+        "--instruction",
+        default=V1_INSTRUCTION,
+        help="Replacement instruction. Defaults to the V1 instruction.",
+    )
     args = parser.parse_args()
 
     try:
-        rewrite(args.input, args.output)
+        rewrite(args.input, args.output, args.instruction)
     except RewriteError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -49,7 +54,7 @@ class RewriteError(Exception):
     pass
 
 
-def rewrite(input_path: Path, output_path: Path) -> None:
+def rewrite(input_path: Path, output_path: Path, instruction: str) -> None:
     _require_gguf_version()
     import gguf
 
@@ -61,13 +66,15 @@ def rewrite(input_path: Path, output_path: Path) -> None:
         raise RewriteError("output path must differ from the original GGUF")
     if output_path.exists():
         raise RewriteError(f"output already exists: {output_path}")
-    if "{query}" in NEW_INSTRUCTION or "{document}" in NEW_INSTRUCTION:
-        raise RewriteError("new instruction must not contain rerank placeholders")
+    if not instruction.strip():
+        raise RewriteError("instruction must not be empty")
+    if "{query}" in instruction or "{document}" in instruction:
+        raise RewriteError("instruction must not contain rerank placeholders")
 
     original_digest = _sha256(input_path)
     reader = gguf.GGUFReader(input_path, "r")
     template = _rerank_template(reader)
-    new_template = _replace_instruction(template)
+    new_template = _replace_instruction(template, instruction)
 
     arch_field = reader.get_field(gguf.Keys.General.ARCHITECTURE)
     if arch_field is None:
@@ -137,7 +144,7 @@ def _rerank_template(reader: object) -> str:
     return template
 
 
-def _replace_instruction(template: str) -> str:
+def _replace_instruction(template: str, instruction: str) -> str:
     count = template.count(DEFAULT_INSTRUCTION)
     if count != 1:
         raise RewriteError(
@@ -146,16 +153,16 @@ def _replace_instruction(template: str) -> str:
     for placeholder in PLACEHOLDERS:
         if placeholder not in template:
             raise RewriteError(f"rerank template is missing {placeholder}")
-    new_template = template.replace(DEFAULT_INSTRUCTION, NEW_INSTRUCTION, 1)
-    if new_template.replace(NEW_INSTRUCTION, DEFAULT_INSTRUCTION, 1) != template:
+    new_template = template.replace(DEFAULT_INSTRUCTION, instruction, 1)
+    if new_template.replace(instruction, DEFAULT_INSTRUCTION, 1) != template:
         raise RewriteError("instruction replacement changed more than the instruction")
     for placeholder in PLACEHOLDERS:
         if new_template.count(placeholder) != template.count(placeholder):
             raise RewriteError(f"placeholder {placeholder} was not preserved")
     if DEFAULT_INSTRUCTION in new_template:
         raise RewriteError("default instruction is still present after replacement")
-    if NEW_INSTRUCTION not in new_template:
-        raise RewriteError("new instruction is missing after replacement")
+    if instruction not in new_template:
+        raise RewriteError("replacement instruction is missing after replacement")
     return new_template
 
 
