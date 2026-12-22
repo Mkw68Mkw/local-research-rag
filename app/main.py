@@ -18,9 +18,15 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, configure_logging, load_settings
 from app.embeddings import Embedder, OllamaEmbedder, OllamaError
-from app.generation import Generator, RagAnswer, answer_from_hits, build_generator
+from app.generation import (
+    Generator,
+    RagAnswer,
+    answer_from_hits,
+    build_generator,
+    format_sources_block,
+)
 from app.ingestion import count_tokens
-from app.retrieval import retrieval_query_from_user_turns, retrieve
+from app.retrieval import log_retrieval_debug, retrieval_query_from_user_turns, retrieve
 from app.vectorstore import IncompatibleCollectionError, VectorStore
 
 logger = logging.getLogger(__name__)
@@ -142,6 +148,7 @@ def create_app(
         *,
         retrieval_text: str | None = None,
         history: list[dict[str, str]] | None = None,
+        retrieval_history: list[str] | None = None,
         top_k: int | None = None,
         stream: bool = False,
     ) -> RagAnswer:
@@ -158,6 +165,15 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         logger.info("Retrieved %s chunk(s) for a %s-character question", len(hits), len(cleaned))
+        if settings.debug_retrieval:
+            log_retrieval_debug(
+                original_query=cleaned,
+                retrieval_query=(retrieval_text or cleaned).strip(),
+                retrieval_history=list(retrieval_history or []),
+                configured_top_k=settings.top_k,
+                hits=hits,
+                source_context=format_sources_block(hits) if hits else "",
+            )
         return answer_from_hits(cleaned, hits, generator, history, stream=stream)
 
     @app.get("/health")
@@ -215,6 +231,7 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         history = _prior_history(body.messages, settings.history_messages)
+        retrieval_history = user_turns[-2:-1] if retrieval_text != question and len(user_turns) >= 2 else []
         if body.model and body.model != settings.rag_model_name:
             logger.info(
                 "Chat request asked for model %s; answering with the RAG pipeline as %s",
@@ -225,6 +242,7 @@ def create_app(
             question,
             retrieval_text=retrieval_text,
             history=history,
+            retrieval_history=retrieval_history,
             stream=body.stream,
         )
         response_model = body.model or settings.rag_model_name

@@ -49,6 +49,7 @@ class Settings:
     history_messages: int
     host: str
     port: int
+    debug_retrieval: bool = False
     embedding_num_gpu: int | None = None
     generation_provider: str = "ollama"
     openai_model: str = ""
@@ -111,6 +112,7 @@ def load_settings() -> Settings:
         api_key=os.getenv("API_KEY", "local-dev-key").strip(),
         rag_model_name=os.getenv("RAG_MODEL_NAME", "zhaw-rag").strip(),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip() or "INFO",
+        debug_retrieval=_env_bool("DEBUG_RETRIEVAL", False),
         temperature=_env_float("TEMPERATURE", 0.2),
         num_ctx=_env_int("NUM_CTX", 8192),
         history_messages=_env_int("HISTORY_MESSAGES", 6),
@@ -135,6 +137,18 @@ def _generation_provider() -> str:
     if provider not in {"ollama", "openai"}:
         raise ValueError("GENERATION_PROVIDER must be 'ollama' or 'openai'")
     return provider
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be true or false")
 
 
 def _env_str(name: str, default: str) -> str:

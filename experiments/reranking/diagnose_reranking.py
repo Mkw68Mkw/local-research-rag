@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -24,7 +24,7 @@ from app.ingestion import embedding_input
 from app.retrieval import RetrievedChunk, retrieve
 from app.vectorstore import VectorStore
 
-# Same evaluation questions as scripts/diagnose_similarity_filtering.py.
+# Same evaluation questions as experiments/relevance_filtering/diagnose_similarity_filtering.py.
 QUERIES = [
     "Wie viele Stunden pro Tag ist der IT-Support der Test AG erreichbar?",
     "Vergleiche die Backup-Frequenz von Aurora und Borealis.",

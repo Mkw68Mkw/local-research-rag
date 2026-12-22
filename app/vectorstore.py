@@ -22,8 +22,11 @@ logger = logging.getLogger(__name__)
 
 # Bumped when stored chunks or their embeddings change in a way the token
 # settings cannot describe. Version 3 adds the document title to metadata
-# and to the embedding input.
-SCHEMA_VERSION = "3"
+# and to the embedding input. Version 4 changes heading detection and can
+# therefore change chunk boundaries and stored titles. Version 5 replaces
+# reliably detected ruled tables with Markdown and can therefore change
+# chunk text and page spans.
+SCHEMA_VERSION = "5"
 VECTOR_SPACE = "cosine"
 
 

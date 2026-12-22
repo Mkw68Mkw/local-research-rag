@@ -1,10 +1,18 @@
 .venv/
+.venv-pymupdf4llm/
 venv/
+env/
 __pycache__/
 *.py[cod]
+*$py.class
 .pytest_cache/
 .mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .env
+.env.*
+!.env.example
 data/chroma/**
 !data/chroma/.gitkeep
 data/pdfs/**
@@ -12,3 +20,6 @@ data/pdfs/**
 *.egg-info/
 .idea/
 .vscode/
+evaluations/heading_title/baseline_before_text.json
+evaluations/hr_baseline/*.txt
+evaluations/

@@ -418,7 +418,7 @@ def test_same_bytes_produce_the_same_document_hash(tmp_path: Path) -> None:
     assert file_sha256(path) == file_sha256(path)
 
 
-@pytest.mark.parametrize("schema_version", ["1", "2"])
+@pytest.mark.parametrize("schema_version", ["1", "2", "3", "4"])
 def test_previous_chunking_schema_is_incompatible(tmp_path: Path, schema_version: str) -> None:
     settings = make_settings(tmp_path)
     store = VectorStore.open(settings)
@@ -1106,6 +1106,88 @@ def test_load_settings_validates_the_generation_provider(monkeypatch: pytest.Mon
     assert settings.openai_model == "gpt-test"
     assert settings.openai_api_key == "test-openai-key"
     assert settings.openai_base_url == "https://example.test/v1"
+
+
+def test_debug_retrieval_logs_full_chat_context_and_stays_off_by_default(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DEBUG_RETRIEVAL", "")
+    assert load_settings().debug_retrieval is False
+    monkeypatch.setenv("DEBUG_RETRIEVAL", "maybe")
+    with pytest.raises(ValueError, match="DEBUG_RETRIEVAL"):
+        load_settings()
+
+    embedder = HashEmbedder()
+    record = ChunkRecord(
+        chunk_id="alpha",
+        text="Arbeitszeit\nDie durchschnittliche Wochenarbeitszeit beträgt 40 Stunden.",
+        source_path="notes.pdf",
+        filename="notes.pdf",
+        page_start=2,
+        page_end=3,
+        chunk_index=0,
+        content_hash="notes-hash",
+        document_title="Notes",
+    )
+    quiet_settings = make_settings(tmp_path, debug_retrieval=False, api_key="test-key")
+    quiet_store = VectorStore.open(quiet_settings)
+    quiet_store.upsert_chunks([record], [embedder.embed_documents(["seed"])[0]])
+    traced_settings = make_settings(
+        tmp_path,
+        debug_retrieval=True,
+        api_key="test-key",
+        chroma_dir=tmp_path / "chroma-debug",
+        collection_name="test_pdfs_debug",
+    )
+    traced_store = VectorStore.open(traced_settings)
+    traced_store.upsert_chunks([record], [embedder.embed_documents(["seed"])[0]])
+    quiet_app = create_app(
+        quiet_settings,
+        embedder=embedder,
+        generator=_FixedGenerator("See [1]."),
+        store=quiet_store,
+    )
+    traced_app = create_app(
+        traced_settings,
+        embedder=embedder,
+        generator=_FixedGenerator("See [1]."),
+        store=traced_store,
+    )
+    headers = {"Authorization": "Bearer test-key"}
+    messages = {
+        "model": "zhaw-rag",
+        "messages": [
+            {"role": "user", "content": "How long is the working week in the handbook?"},
+            {"role": "assistant", "content": "Earlier answer"},
+            {"role": "user", "content": "why?"},
+        ],
+    }
+    with caplog.at_level(logging.INFO, logger="app.retrieval"):
+        with TestClient(quiet_app) as api:
+            quiet = api.post("/v1/chat/completions", headers=headers, json=messages)
+        assert quiet.status_code == 200
+        assert "retrieval_debug" not in caplog.text
+        caplog.clear()
+        with TestClient(traced_app) as api:
+            traced = api.post("/v1/chat/completions", headers=headers, json=messages)
+    assert traced.status_code == 200
+    assert traced.json()["choices"][0]["message"]["content"] == quiet.json()["choices"][0]["message"]["content"]
+    assert "retrieval_debug" in caplog.text
+    assert "original_query=why?" in caplog.text
+    assert "How long is the working week in the handbook?\nwhy?" in caplog.text
+    assert "configured_top_k=5" in caplog.text
+    assert "reranking=disabled" in caplog.text
+    assert "chunk_id=alpha" in caplog.text
+    assert "chroma_cosine_distance=" in caplog.text
+    assert "similarity_1_minus_distance=" in caplog.text
+    assert "document_title=Notes" in caplog.text
+    assert "section_heading=Arbeitszeit" in caplog.text
+    assert "page_range=2-3" in caplog.text
+    assert "Die durchschnittliche Wochenarbeitszeit beträgt 40 Stunden." in caplog.text
+    assert "<sources>" in caplog.text
+    assert "test-key" not in caplog.text
 
 
 def test_startup_log_names_the_provider_without_the_api_key(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

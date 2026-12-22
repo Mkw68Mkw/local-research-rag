@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from app.embeddings import Embedder
 from app.vectorstore import VectorStore
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -73,3 +76,50 @@ def retrieve(
             )
         )
     return results
+
+
+def log_retrieval_debug(
+    *,
+    original_query: str,
+    retrieval_query: str,
+    retrieval_history: list[str],
+    configured_top_k: int,
+    hits: list[RetrievedChunk],
+    source_context: str,
+) -> None:
+    """Log one retrieval for diagnosis. Does not change the returned chunks."""
+    lines = [
+        "retrieval_debug",
+        f"original_query={original_query}",
+        f"retrieval_query={retrieval_query}",
+        "retrieval_history=" + ("\n".join(retrieval_history) if retrieval_history else "(none)"),
+        f"configured_top_k={configured_top_k}",
+        "reranking=disabled",
+        "initial_vector_search_is_final_ranking=true",
+        "rerank_score=n/a",
+        f"retrieved_chunks={len(hits)}",
+    ]
+    for rank, hit in enumerate(hits, start=1):
+        lines.extend(
+            [
+                f"--- vector_rank={rank} final_rank={rank}",
+                f"chunk_id={hit.chunk_id}",
+                f"chroma_cosine_distance={hit.distance}",
+                f"similarity_1_minus_distance={hit.similarity}",
+                f"document_title={hit.document_title}",
+                f"section_heading={_section_heading(hit.text)}",
+                f"page_range={hit.page}-{hit.page_end}",
+                "chunk_content:",
+                hit.text,
+            ]
+        )
+    lines.extend(["generation_source_context:", source_context or "(none; model not called)"])
+    logger.info("\n".join(lines))
+
+
+def _section_heading(text: str) -> str:
+    """Return the heading prefix stored at the start of a section chunk."""
+    heading, separator, _body = text.partition("\n")
+    if not separator:
+        return ""
+    return heading

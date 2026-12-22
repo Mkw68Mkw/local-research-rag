@@ -1,0 +1,38 @@
+flowchart TD
+    subgraph IDX["Indexing Pipeline"]
+        A["Knowledge Base – 59'308 HTML-Dokumente"] --> B["Ingestion Service"]
+        B --> C["Message Queue"]
+        C --> D["Structure-aware Chunking – 512 Tokens"]
+        D --> E["Metadata Extraction & Enrichment"]
+        E --> F["Title, Content, Summary, Keywords, Domain, Section, Topic"]
+
+        F --> G1["Inverted Index"]
+        F --> G2["Title Embeddings"]
+        F --> G3["Content Embeddings"]
+
+        G1 --> H["Azure AI Search"]
+        G2 --> H
+        G3 --> H
+    end
+
+    subgraph RET["Retrieval Pipeline"]
+        Q["User Query"] --> I["Full-text Search – BM25 – Top 50"]
+        Q --> J["Query Embedding"]
+        J --> K["Vector Search – HNSW – K=15"]
+
+        H -.-> I
+        H -.-> K
+
+        I --> L["Reciprocal Rank Fusion – k=60"]
+        K --> L
+        L --> M["Semantic Reranking"]
+        M --> N["Final Ranking – 50 Ergebnisse"]
+        N --> O["Context Selection – Top 4"]
+    end
+
+    subgraph GEN["Generation Pipeline"]
+        O --> P["Structured JSON Context"]
+        P --> R["GPT-3.5-Turbo"]
+        R --> S["Guardrails"]
+        S --> T["Answer with Citations"]
+    end

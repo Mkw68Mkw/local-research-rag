@@ -1,0 +1,37 @@
+flowchart TD
+    subgraph IDX["Indexing Pipeline"]
+        A["PDF Documents"] --> B["PyMuPDF Extraction"]
+        B --> C["Structure-aware Chunking – 512 approx. Tokens"]
+        C --> D["Document Title Enrichment"]
+        D --> E["Embedding Input – Title + Content"]
+        E --> F["Qwen3-Embedding-0.6B"]
+        F --> G["ChromaDB"]
+    end
+
+    subgraph PROD["Production Retrieval & Generation"]
+        Q["User Query – Open WebUI"] --> H["Query Embedding"]
+        H --> I["Vector Search"]
+        G -.-> I
+        I --> J["Context Selection – Top 5"]
+        J --> K["Qwen3-8B"]
+        K --> L["Citation Validation"]
+        L --> M["Answer with Sources"]
+    end
+
+    subgraph EXP["Experimental Retrieval Pipeline"]
+        X["Evaluation Query"] --> N["BM25 Keyword Search"]
+        X --> O["Vector Search – Candidate K=20"]
+        G -.-> N
+        G -.-> O
+        N --> P["RRF – k=60"]
+        O --> P
+        O --> R["Semantic Reranking"]
+        P -.-> R
+        R -.-> S["Relevance Filtering & Context Selection"]
+    end
+
+    classDef production fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef experimental fill:#ffedd5,stroke:#ea580c,color:#7c2d12
+
+    class A,B,C,D,E,F,G,Q,H,I,J,K,L,M production
+    class X,N,O,P,R,S experimental
