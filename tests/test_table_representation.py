@@ -87,6 +87,38 @@ def test_repeats_alternate_and_keep_t04_contexts() -> None:
     assert representation.repetition_schedule(2, ("markdown",)) == [("markdown", 1), ("markdown", 2)]
 
 
+def test_system_prompt_variants_change_only_the_system_message() -> None:
+    baseline = representation.load_selected_cases(representation.DEFAULT_BASELINE)
+    cases = representation.with_stored_markdown_contexts(
+        [representation._pin_repeat_contexts(case) for case in baseline]
+    )
+    for case in cases:
+        hits = representation.replace_vacation_table(representation.hits_from_case(case))
+        assert representation.format_sources_block(hits) == case["markdown_source_context"]
+
+    case = next(case for case in cases if case["case_id"] == "T04")
+    hits = representation.replace_vacation_table(representation.hits_from_case(case))
+    messages = representation.build_chat_messages(case["question"], hits, case["conversation_history"])
+    production = representation.with_system_prompt(messages, "production")
+    minimal = representation.with_system_prompt(messages, "minimal")
+    none = representation.with_system_prompt(messages, "none")
+    assert production == messages
+    assert production[0]["content"] == representation.SYSTEM_PROMPT
+    assert minimal[0] == {"role": "system", "content": representation.MINIMAL_SYSTEM_PROMPT}
+    assert all(item["role"] != "system" for item in none)
+    assert production[1:] == minimal[1:] == none
+    assert case["markdown_source_context"] in none[-1]["content"]
+    assert representation.with_system_prompt(messages, "markdown") is messages
+
+    repetitions = [
+        {"variant": variant, "repetition": 1, "messages": variant_messages}
+        for variant, variant_messages in (("production", production), ("minimal", minimal), ("none", none))
+    ]
+    assert representation.non_system_messages_match(repetitions) is True
+    repetitions[2]["messages"] = [{"role": "user", "content": "other"}]
+    assert representation.non_system_messages_match(repetitions) is False
+
+
 def test_thinking_override_is_checked_on_the_request_payload() -> None:
     production = {"model": "qwen3:8b", "think": False, "options": {"temperature": 0.0, "num_ctx": 8192}}
     enabled = representation.apply_thinking_override(production, True)
